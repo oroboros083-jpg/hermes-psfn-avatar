@@ -52,7 +52,7 @@ REACTION_CLIPS: dict[str, str] = {
     "thanks": "Thanks_Reaction_01.json",
     "reach": "Reach_Reaction_01.json",
     "surprise": "Surprise_Reaction_01.json",
-    "laugh": "Laugh_Reaction_02.json",
+    "laugh": "Amusement_Mood_01.json",
     "shrug": "Shrug_Reaction_02.json",
     "headpat": "Celebrate_Reaction_01.json",
     "petting": "Nod_Reaction_01.json",
@@ -229,6 +229,7 @@ def default_state() -> dict[str, Any]:
         "clip": "Neutral_Idle_01.json",
         "speech_text": "",
         "speech_Id": 0,
+        "perform_Id": 0,
         "speech_spoken": "",
         "tool_activity": None,
         "camera": "bust",
@@ -338,8 +339,10 @@ def apply_performance(
             patch["emotional_base"] = DISCRETE_TO_BASE.get(clean_mood, "neutral")
             if vad is None:
                 patch["vad"] = dict(MOOD_DEFAULT_VAD.get(clean_mood, MOOD_DEFAULT_VAD["neutral"]))
-            if clip is None and reaction is None and clean_mood in MOOD_CLIPS:
-                patch["clip"] = MOOD_CLIPS[clean_mood]
+            no_reaction = (reaction or "").strip().lower() in ("none", "clear", "")
+            if clip is None and no_reaction:
+                # Neutral replaces a clip that is still waiting for a tool to finish.
+                patch["clip"] = MOOD_CLIPS.get(clean_mood, "Neutral_Idle_01.json")
 
     if vad is not None and isinstance(vad, dict):
         v = max(-1.0, min(1.0, float(vad.get("valence", 0.0))))
@@ -361,6 +364,9 @@ def apply_performance(
         clean_clip = Path(clip.strip()).name
         if (clips_dir() / clean_clip).is_file():
             patch["clip"] = clean_clip
+            if mood is None and reaction is None:
+                own = next((name for name, file in MOOD_CLIPS.items() if file == clean_clip), "neutral")
+                patch.update(mood=own, emotional_base=DISCRETE_TO_BASE.get(own, "neutral"), reaction=None)
 
     if activity is not None and activity in ("idle", "thinking", "listening", "talking", "tool"):
         patch["activity"] = activity
@@ -393,6 +399,10 @@ def apply_performance(
             kind = str(active_model.get("kind") or ("glb" if fname.lower().endswith(".glb") else "vrm"))
             name = str(active_model.get("name") or Path(fname).stem)
             patch["active_model"] = {"kind": kind, "name": name, "filename": fname}
+
+    # Tells clients a request to act from other state changes, such as a new camera or a mirrored PSFN mood.
+    if psfn_lite is None and any(arg is not None for arg in (mood, reaction, clip, speech_text)):
+        patch["perform_Id"] = int(current.get("perform_Id") or 0) + 1
 
     return write_state(patch)
 

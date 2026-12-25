@@ -1,0 +1,3 @@
+{
+  "suite": "npm install --no-package-lock --silent && npm run build && npm run test:js && $(command -v uv || echo pipx run uv) run --no-project -p 3.13 --with fastapi,httpx,python-multipart tests/test_plugin.py"
+}

@@ -28,6 +28,17 @@ export interface ClipManifestEntry {
   readonly sourceId?: string;
 }
 
+/** Seconds a mood takes to appear on the face, and to leave it. */
+const MOOD_ATTACK_SEC = 0.4;
+const MOOD_RELEASE_SEC = 0.5;
+/** Seconds a mood stays on the face after the last word, so it does not vanish mid-thought. */
+const MOOD_LINGER_SEC = 1.2;
+
+function ease(value: number): number {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
+
 interface MoodOverlay {
   base: number;
   weight: number;
@@ -80,7 +91,9 @@ export class CompanionPlayer {
   selecting = false;
   previewLoading = false;
   moodOverlays = new Map<string, MoodOverlay>();
-  activeMood: { name: string; from: number } | null = null;
+  /** `left` never runs out while somebody speaks, so a mood lasts as long as the reply it belongs to. */
+  activeMood: { name: string; from: number; elapsed: number; left: number } | null = null;
+  private lastMood: string | null = null;
 
   constructor(
     body: VrmClipPlayer,
@@ -146,10 +159,22 @@ export class CompanionPlayer {
     this.activeMood = null;
   }
 
-  startMood(url: string): void {
-    const clip = this.library.find((c) => c.url === url && c.state === 'Mood');
-    const name = clip?.expression;
-    if (!name) return;
+  private moodOfClip(url: string | null): string | null {
+    return this.library.find((c) => c.url === url && c.state === 'Mood')?.expression ?? null;
+  }
+
+  /** How far (0..1) a mood's own clip is playing, for poses that only make sense on top of that clip. */
+  get moodClipShare(): number {
+    if (this.mode !== 'preview' || this.previewLoading) return 0;
+    const own = this.moodOfClip(this.body.url);
+    if (!own || own !== this.lastMood) return 0;
+    return this.body.loop ? 1 : ease((this.body.duration - this.body.t) / MOOD_RELEASE_SEC);
+  }
+
+  /** Put a mood on the face for some seconds, and for as long as speech goes on after that. */
+  showMood(name: string, seconds: number): void {
+    if (this.activeMood && this.activeMood.name !== name) this.releaseMood();
+    this.lastMood = name;
     // Always return to neutral (base = 0) when a mood clip completes
     const base = 0;
     let overlay = this.moodOverlays.get(name);
@@ -158,32 +183,29 @@ export class CompanionPlayer {
       this.moodOverlays.set(name, overlay);
     }
     overlay.release = null;
-    this.activeMood = { name, from: overlay.weight };
+    this.activeMood = { name, from: overlay.weight, elapsed: 0, left: seconds };
+  }
+
+  /** Return to the automatic motions early. The mood stays only as long as it would after the last word. */
+  interruptClip(): void {
+    if (this.activeMood) this.activeMood.left = Math.min(this.activeMood.left, MOOD_LINGER_SEC);
+    this.setMode('auto', true);
   }
 
   updateMood(dt: number): void {
-    const ease = (value: number): number => {
-      const t = Math.max(0, Math.min(1, value));
-      return t * t * (3 - 2 * t);
-    };
-    if (this.activeMood) {
-      const { name, from } = this.activeMood;
-      const overlay = this.moodOverlays.get(name);
-      if (overlay) {
-        const { t, duration, completedLoops } = this.body;
-        const attack = Math.min(0.4, duration / 2);
-        const release = Math.min(0.5, duration / 2);
-        const start = completedLoops ? 0 : from;
-        overlay.weight =
-          (start + (1 - start) * ease(attack > 0 ? t / attack : 1)) *
-          ease(release > 0 ? (duration - t) / release : 1);
-        if (!this.body.loop && t >= duration) this.activeMood = null;
-      }
+    const active = this.activeMood;
+    if (active) {
+      active.elapsed += dt;
+      const overlay = this.moodOverlays.get(active.name);
+      if (overlay) overlay.weight = active.from + (1 - active.from) * ease(active.elapsed / MOOD_ATTACK_SEC);
+      active.left -= dt;
+      if (this.audio.speechTime !== null) active.left = Math.max(active.left, MOOD_LINGER_SEC);
+      if (active.left <= 0) this.releaseMood();
     }
     for (const [name, overlay] of this.moodOverlays) {
       if (overlay.release) {
         overlay.release.elapsed += dt;
-        overlay.weight = overlay.release.from * (1 - ease(overlay.release.elapsed / 0.4));
+        overlay.weight = overlay.release.from * (1 - ease(overlay.release.elapsed / MOOD_RELEASE_SEC));
       }
       this.writeExpression(name, overlay.base + (1 - overlay.base) * overlay.weight);
       if (overlay.weight === 0 && this.activeMood?.name !== name) {
@@ -192,8 +214,8 @@ export class CompanionPlayer {
     }
   }
 
-  setMode(mode: string): void {
-    this.releaseMood();
+  setMode(mode: string, keepMood = false): void {
+    if (!keepMood) this.releaseMood();
     this.mode = mode;
     this.state = null;
     this.previewLoading = false;
@@ -202,8 +224,9 @@ export class CompanionPlayer {
     this.body.cancelPendingLoad();
   }
 
-  async preview(url: string, loop = false): Promise<void> {
-    this.setMode('preview');
+  /** Play one clip, with `mood` on the face or else the clip's own. */
+  async preview(url: string, loop = false, mood: string | null = null): Promise<void> {
+    this.setMode('preview', mood !== null);
     this.state = 'Preview';
     const sequence = this.sequence;
     this.previewLoading = true;
@@ -211,10 +234,11 @@ export class CompanionPlayer {
       await this.body.load(url);
       if (sequence !== this.sequence) return;
       this.body.play({ loop, fadeSeconds: 0.4 });
-      this.startMood(url);
+      const name = mood ?? this.moodOfClip(url);
+      if (name) this.showMood(name, loop ? Infinity : this.body.duration - MOOD_RELEASE_SEC);
       this.onState?.('Preview', url.split('/').pop());
     } catch (error) {
-      if (sequence === this.sequence) this.setMode('auto');
+      if (sequence === this.sequence) this.setMode('auto', true);
       throw error;
     } finally {
       if (sequence === this.sequence) this.previewLoading = false;
@@ -292,7 +316,7 @@ export class CompanionPlayer {
     const speaking = this.audio.speechTime !== null;
     if (this.ready && enabled && this.mode !== 'stream') {
       if (this.mode === 'preview') {
-        if (!this.previewLoading && !this.body.playing) this.setMode('auto');
+        if (!this.previewLoading && !this.body.playing) this.setMode('auto', true);
       }
       if (this.mode !== 'preview') {
         const nextState =

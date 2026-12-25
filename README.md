@@ -14,9 +14,9 @@ Built as a standalone plugin for any Hermes Agent user, with a zero-config emoti
   - Defaults to **Nous-Girl** (`Nous-Girl.vrm`, CGIC assembly; see [`CGIC-AI/nous-girl-vrm/LICENSE.md`](https://github.com/CGIC-AI/nous-girl-vrm/blob/70bfc01c3bbc105267612f94486e0e7ee1b5a7d6/LICENSE.md)) and includes a commit-pinned, SHA-256-verified on-demand download catalog: **DeepSeek-chan** ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)) plus **Claude** (`claude.vrm`) and **Claude Suit** (`claude_suit.vrm`) from [`SkyeShark/eidoverse-video`](https://github.com/SkyeShark/eidoverse-video/tree/main/eidoverse/assets/vrms).
   - Upload any standard `.vrm` (VRM 0.x or VRM 1.0) or `.glb` file in the **Avatar Studio** (`/vrm-avatar` or **Settings → Plugins → Hermes PSFN Avatar**); models are validated locally (including rigs with more than 255 bones; re-uploading a file under the same name replaces the cached copy) and persisted in `<HERMES_HOME>/plugin-data/hermes-psfn-avatar/models/` and browser IndexedDB.
 - **42 Baked ARDY Humanoid Motion-Capture Clips & 28 GoEmotions Moods**:
-  - Ships 42 baked Core-27 skeletal motion clips in `clips/`: Idle, 4 auto-rotating Talking gesture variants, a 55-second Thinking choreography sequence (hand-to-chin pondering, calm breathing stances, gentle nods, and weighing-an-idea gestures), 2 Listening clips, 7 one-shot Reactions (`wave`, `nod`, `celebrate`, `thanks`, `reach`, `surprise`, `laugh`, `shrug`), and **27 discrete GoEmotions mood body performances** with 0.4s attack / 0.5s release facial blend envelopes.
+  - Ships 42 baked Core-27 skeletal motion clips in `clips/`: Idle, 4 auto-rotating Talking gesture variants, a 55-second Thinking choreography sequence (hand-to-chin pondering, calm breathing stances, gentle nods, and weighing-an-idea gestures), 2 Listening clips, 7 one-shot Reactions (`wave`, `nod`, `celebrate`, `thanks`, `reach`, `surprise`, `shrug`; `laugh` plays the amusement performance), and **27 discrete GoEmotions mood body performances** with 0.4s attack / 0.5s release facial blend envelopes. The mood's face stays on for the whole spoken reply, through the talking gestures and through any reaction sent with it.
   - **Per-model tuning** in the Avatar Studio, remembered for each model: **Arm Spread** (0×–1.5×, how far the arms are held out from the body during clips), **Height** (move the model up or down in frame) and **Size** (larger or smaller in frame), plus a **Reset View** button that clears orbit, zoom and pan.
-  - Supports `psfn.companion-motion/1` VRM extras for custom ear/tail spring-bone pivots while keeping standard VRMs 100% compatible.
+  - Supports `psfn.companion-motion/1` VRM extras for custom ear/tail spring-bone pivots while keeping standard VRMs 100% compatible. An optional `withClip` list in those extras names the bones whose poses apply only while a mood's own clip plays.
 - **Text-Driven Lip-Sync + Automatic Turn Reactivity + Agent-Driven Stage Directions**:
   - Automatically shifts between **Thinking** (during reasoning, streaming, and tool calls), **Talking** (5-vowel `aa`/`ih`/`ou`/`ee`/`oh` mouth shapes laid out from the words and punctuation of each reply at a text-to-speech pace; the plugin never patches or taps the host's audio, so the mouth follows what is being said rather than the exact waveform), and **Idle** (breathing, periodic blinking, spring-bone physics, and subtle eye/head gaze).
   - **Tool (`vrm_avatar`)** and **Transcript Directive (`::avatar{mood="joy" reaction="wave" say="..."}`)** let the model deliberately emote and perform gestures mid-conversation.
@@ -26,7 +26,7 @@ Built as a standalone plugin for any Hermes Agent user, with a zero-config emoti
 ## Installation
 
 ```bash
-hermes plugins install https://github.com/CGIC-AI/hermes-psfn-avatar
+hermes plugins install https://github.com/oroboros083-jpg/hermes-psfn-avatar
 hermes plugins enable hermes-psfn-avatar
 ```
 

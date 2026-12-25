@@ -52,6 +52,7 @@ interface DashboardState {
   clip: string | null;
   speech_text: string;
   speech_Id: number;
+  perform_Id: number;
   speech_spoken?: string;
   camera: CameraPreset;
   corner: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
@@ -189,6 +190,7 @@ function mountDashboardPlugin(): void {
         cameraPreset: state.camera,
         speechText: state.speech_text,
         speechId: state.speech_Id,
+        performId: state.perform_Id,
         speechSpoken: state.speech_spoken ?? '',
         muted: state.muted,
       });

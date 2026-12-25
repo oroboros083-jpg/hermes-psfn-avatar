@@ -153,6 +153,8 @@ def handle_vrm_avatar_tool(args: dict[str, Any] | None = None, **kwargs: Any) ->
         }
 
     say_text = params.get("say")
+    if str(params.get("mood") or "").strip().lower() in MOOD_NAMES:
+        _turn["mood"] = str(params["mood"]).strip().lower()
     updated = apply_performance(
         mood=params.get("mood"),
         reaction=params.get("reaction"),
@@ -178,6 +180,10 @@ def handle_vrm_avatar_tool(args: dict[str, Any] | None = None, **kwargs: Any) ->
             },
         }
     )
+
+
+#: The mood the agent set with the tool this turn. The hooks reset the state before each model call, so the reply needs it from here.
+_turn: dict[str, str | None] = {"mood": None}
 
 
 def register(ctx: Any) -> None:
@@ -265,6 +271,7 @@ def register(ctx: Any) -> None:
             spoken_text=spoken or last.get("say") or "",
         )
         performed.update(turn_id=kwargs.get("turn_id"), at=time.monotonic())
+        _turn["mood"] = None
         # A reply that was only a directive keeps its ``say`` line; an empty rewrite would be ignored.
         return spoken or last.get("say") or None
 
@@ -290,16 +297,19 @@ def register(ctx: Any) -> None:
                 speech_text=last.get("say") or "",
                 spoken_text=strip_avatar_directives(reply) or last.get("say") or "",
             )
+            _turn["mood"] = None
             return
 
         if has_tools:
             write_state({"activity": "thinking", "reaction": None})
             return
 
+        turn_mood, _turn["mood"] = _turn["mood"], None
+
         if bool(ctx.get_config("auto_emote", True)) and reply.strip():
-            inferred = infer_turn_emote(reply)
+            inferred = {"mood": turn_mood} if turn_mood else infer_turn_emote(reply)
             apply_performance(
-                mood=None if psfn_synced else inferred.get("mood"),
+                mood=None if psfn_synced and not turn_mood else inferred.get("mood"),
                 reaction=inferred.get("reaction"),
                 activity="idle",
                 speech_text="",
