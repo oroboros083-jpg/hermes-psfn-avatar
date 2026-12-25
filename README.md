@@ -26,7 +26,7 @@ Built as a standalone plugin for any Hermes Agent user, with a zero-config emoti
 ## Installation
 
 ```bash
-hermes plugins install https://github.com/CGIC-AI/hermes-psfn-avatar
+hermes plugins install https://github.com/oroboros083-jpg/hermes-psfn-avatar
 hermes plugins enable hermes-psfn-avatar
 ```
 

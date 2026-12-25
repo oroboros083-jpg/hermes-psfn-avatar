@@ -155,6 +155,11 @@ export interface StageRendererHandle {
 const MOOD_PULSE_SEC = 2.4;
 const PRESET_EXPRESSIONS = ['happy', 'relaxed', 'surprised', 'sad', 'angry'] as const;
 
+/** Moods stay on the face during speech, and one that overrides the mouth would freeze it for the whole reply. */
+function freeMouth(vrm: VRM): void {
+  for (const expression of vrm.expressionManager?.expressions ?? []) expression.overrideMouth = 'none';
+}
+
 export function createStageRenderer(options: StageRendererOptions): StageRendererHandle {
   const { canvas, fetchClip, fetchClipsManifest, onStatus } = options;
 
@@ -630,8 +635,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     currentLabel = label;
     tuning = readModelTuning(label);
     currentVrm = vrm;
-    // Moods stay on the face during speech, and one that overrides the mouth would freeze it for the whole reply.
-    for (const expression of vrm?.expressionManager?.expressions ?? []) expression.overrideMouth = 'none';
+    if (vrm) freeMouth(vrm);
     companionMotion = motion;
     currentSceneRoots = [...gltf.scenes];
     currentFormat = vrm ? `VRM ${vrm.meta.metaVersion === '0' ? '0.x' : '1.0'} · ${label}` : `GLB · ${label}`;
@@ -687,15 +691,23 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
           moodHoldSec = 0;
         }
       }
-      // The face answers every mood and reply at once. A clip may still be loading, be missing, or have to wait for a tool.
-      if (!force && state.mood !== 'neutral' && (newReply || state.mood !== lastAppliedMood)) {
-        companionPlayer?.showMood(state.mood, MOOD_PULSE_SEC);
-      } else if (newReply && state.mood === 'neutral') {
-        companionPlayer?.releaseMood();
-      }
+      if (!force) wearMood(newReply);
       lastAppliedMood = state.mood;
     }
 
+    triggerClip(force);
+  }
+
+  /** The face answers every mood and reply at once. A clip may still be loading, be missing, or have to wait for a tool. */
+  function wearMood(newReply: boolean): void {
+    if (state.mood === 'neutral') {
+      if (newReply) companionPlayer?.releaseMood();
+    } else if (newReply || state.mood !== lastAppliedMood) {
+      companionPlayer?.showMood(state.mood, MOOD_PULSE_SEC);
+    }
+  }
+
+  function triggerClip(force: boolean): void {
     const isThinkingOrTool = state.activity === 'thinking' || state.activity === 'tool';
     const reaction = state.reaction === 'none' ? null : state.reaction;
     if (isThinkingOrTool && companionPlayer?.mode === 'preview' && !reaction) companionPlayer.interruptClip();
@@ -713,11 +725,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     const moodAgain =
       state.speechId !== lastPlayedSpeechId &&
       clipLibrary.some((c) => c.expression === state.mood && c.url.split('/').pop() === state.clipFile);
-    if (
-      state.clipFile &&
-      !isThinkingOrTool &&
-      (state.clipFile !== lastAppliedClipFile || reaction !== lastAppliedReaction || moodAgain)
-    ) {
+    const triggered = state.clipFile !== lastAppliedClipFile || reaction !== lastAppliedReaction || moodAgain;
+    if (state.clipFile && !isThinkingOrTool && triggered) {
       lastAppliedClipFile = state.clipFile;
       lastAppliedReaction = reaction;
       lastPlayedSpeechId = state.speechId;
