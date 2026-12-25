@@ -89,6 +89,7 @@ interface BackendAvatarState {
   readonly clip: string | null;
   readonly speech_text: string;
   readonly speech_Id: number;
+  readonly perform_Id: number;
   readonly speech_spoken: string;
   readonly camera: CameraPreset;
   readonly corner: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
@@ -113,6 +114,7 @@ const DEFAULT_BACKEND_STATE: BackendAvatarState = {
   clip: 'Neutral_Idle_01.json',
   speech_text: '',
   speech_Id: 0,
+  perform_Id: 0,
   speech_spoken: '',
   camera: 'bust',
   corner: 'bottom-right',
@@ -439,6 +441,7 @@ function createSharedController(ctx: {
       'clip',
       'speech_text',
       'speech_Id',
+      'perform_Id',
       'speech_spoken',
       'psfn_lite',
     ]) {
@@ -459,6 +462,7 @@ function createSharedController(ctx: {
           : state.speech_text;
     const nextSpeechId =
       patch.say !== undefined || patch.speech_text !== undefined ? state.speech_Id + 1 : state.speech_Id;
+    const performs = ['mood', 'reaction', 'clip', 'say', 'speech_text'].some((k) => patch[k] !== undefined);
 
     mergeServerState(
       {
@@ -469,6 +473,7 @@ function createSharedController(ctx: {
         emotional_base: nextBase,
         speech_text: nextSpeechText,
         speech_Id: nextSpeechId,
+        perform_Id: state.perform_Id + (performs ? 1 : 0),
         speech_spoken: typeof patch.say === 'string' ? patch.say : state.speech_spoken,
         seq: state.seq + 1,
       },
@@ -890,6 +895,7 @@ function AvatarStageView({
       cameraPreset: state.camera,
       speechText: state.speech_text,
       speechId: state.speech_Id,
+      performId: state.perform_Id,
       speechSpoken: state.speech_spoken ?? '',
       muted: state.muted,
     });
@@ -903,6 +909,7 @@ function AvatarStageView({
     state.camera,
     state.speech_text,
     state.speech_Id,
+    state.perform_Id,
     state.speech_spoken,
     state.muted,
   ]);

@@ -153,6 +153,29 @@ def test_every_reaction_and_mood_ships_its_clip() -> None:
     assert state.apply_performance(mood="curiosity", reaction="none")["clip"] == state.MOOD_CLIPS["curiosity"]
 
 
+def test_performances_are_told_apart_from_other_changes() -> None:
+    perform = sys.modules["hermes_psfn_avatar_testpkg.state"].apply_performance
+    before = perform(mood="joy")["perform_Id"]
+    assert perform(camera="full")["perform_Id"] == before
+    picked = perform(clip="Anger_Mood_01.json")
+    assert (picked["perform_Id"], picked["mood"], picked["emotional_base"]) == (before + 1, "anger", "grumpy")
+    assert perform(mood="neutral")["clip"] == "Neutral_Idle_01.json"
+
+
+def test_a_mood_set_with_the_tool_lasts_into_the_reply() -> None:
+    ctx = StubContext()
+    plugin_pkg.register(ctx)
+
+    def reply(text: str, turn: str) -> str:
+        ctx.hooks["pre_llm_call"]()
+        ctx.hooks["post_llm_call"](response_text=text, turn_id=turn)
+        return json.loads(plugin_pkg.handle_vrm_avatar_tool({"action": "status"}))["state"]["mood"]
+
+    plugin_pkg.handle_vrm_avatar_tool({"action": "emote", "mood": "sadness"})
+    assert reply("Here is the list.", "t-20") == "sadness"
+    assert reply("Here is the list.", "t-21") == "neutral"
+
+
 def test_psfn_lite_emotion_projection() -> None:
     projected = plugin_pkg.normalize_psfn_emotion_payload(
         {
@@ -270,6 +293,8 @@ if __name__ == "__main__":
     try:
         test_register_and_hooks()
         test_every_reaction_and_mood_ships_its_clip()
+        test_performances_are_told_apart_from_other_changes()
+        test_a_mood_set_with_the_tool_lasts_into_the_reply()
         test_psfn_lite_emotion_projection()
         test_dashboard_api_routes()
         print("All Python plugin + FastAPI route tests passed.")

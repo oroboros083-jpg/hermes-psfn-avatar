@@ -126,6 +126,8 @@ export interface StagePlaybackState {
   readonly cameraPreset: CameraPreset;
   readonly speechText: string;
   readonly speechId: number;
+  /** Goes up with every request to act, and not when the host only tidies its state. */
+  readonly performId: number;
   /** The reply text being spoken; mouth shapes are laid out from its words and punctuation. */
   readonly speechSpoken: string;
   readonly muted: boolean;
@@ -315,6 +317,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     cameraPreset: 'bust',
     speechText: '',
     speechId: 0,
+    performId: 0,
     speechSpoken: '',
     muted: false,
   };
@@ -322,7 +325,9 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
   let lastAppliedMood = 'neutral';
   let lastAppliedClipFile: string | null = null;
   let lastAppliedReaction: string | null = null;
-  let lastPlayedSpeechId = 0;
+  let lastPlayedPerformId = 0;
+  let wornPerformId = 0;
+  let wornMood = 'neutral';
   let moodHoldSec = 0;
   let moodPulseWeight = 0;
   let activePulsePreset: (typeof PRESET_EXPRESSIONS)[number] | null = null;
@@ -665,7 +670,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     }
   }
 
-  function applyMoodAndClipTriggers(force = false, newReply = false): void {
+  function applyMoodAndClipTriggers(force = false): void {
     const expr = getExpressionAdapter();
     if (expr) {
       if (lastAppliedMood && lastAppliedMood !== state.mood) {
@@ -691,20 +696,29 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
           moodHoldSec = 0;
         }
       }
-      if (!force) wearMood(newReply);
+      if (force) {
+        wornPerformId = state.performId;
+        wornMood = state.mood;
+      } else wearMood();
       lastAppliedMood = state.mood;
     }
 
     triggerClip(force);
   }
 
-  /** The face answers every mood and reply at once. A clip may still be loading, be missing, or have to wait for a tool. */
-  function wearMood(newReply: boolean): void {
+  /**
+   * The face answers every performance at once. A clip may still be loading, be missing, or have to wait for a tool.
+   * A host that fades its caption resets the mood without a new performance, which must leave the face alone.
+   */
+  function wearMood(): void {
+    const performed = state.performId !== wornPerformId;
     if (state.mood === 'neutral') {
-      if (newReply) companionPlayer?.releaseMood();
-    } else if (newReply || state.mood !== lastAppliedMood) {
+      if (performed) companionPlayer?.releaseMood();
+    } else if (performed || state.mood !== wornMood) {
       companionPlayer?.showMood(state.mood, MOOD_PULSE_SEC);
     }
+    if (performed || state.mood !== 'neutral') wornMood = state.mood;
+    wornPerformId = state.performId;
   }
 
   function triggerClip(force: boolean): void {
@@ -715,21 +729,21 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     if (force) {
       lastAppliedClipFile = state.clipFile;
       lastAppliedReaction = reaction;
-      lastPlayedSpeechId = state.speechId;
+      lastPlayedPerformId = state.performId;
       return;
     }
 
     // Hosts also clear the reaction when they fade the caption, which must not play its clip again.
     if (!reaction) lastAppliedReaction = null;
-    // A new reply plays its mood's clip again even when the last reply had the same mood.
+    // The same mood twice in a row plays its clip twice.
     const moodAgain =
-      state.speechId !== lastPlayedSpeechId &&
+      state.performId !== lastPlayedPerformId &&
       clipLibrary.some((c) => c.expression === state.mood && c.url.split('/').pop() === state.clipFile);
     const triggered = state.clipFile !== lastAppliedClipFile || reaction !== lastAppliedReaction || moodAgain;
     if (state.clipFile && !isThinkingOrTool && triggered) {
       lastAppliedClipFile = state.clipFile;
       lastAppliedReaction = reaction;
-      lastPlayedSpeechId = state.speechId;
+      lastPlayedPerformId = state.performId;
       if (state.clipFile !== 'Neutral_Idle_01.json') {
         // A clip that had to wait may start after the host has reset the mood, so the face keeps the one it wears.
         const mood = state.mood === 'neutral' ? companionPlayer?.activeMood?.name : state.mood;
@@ -1007,11 +1021,10 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
       if (disposed) return;
       const presetChanged = state.cameraPreset !== next.cameraPreset;
       const loopChanged = state.active !== next.active || state.animated !== next.animated;
-      const newReply = next.speechId !== state.speechId && next.speechSpoken !== '';
       if (next.speechId !== state.speechId) speechCadence.noteReply(next.speechSpoken);
       state = next;
       if (presetChanged) applyCameraFraming();
-      applyMoodAndClipTriggers(false, newReply);
+      applyMoodAndClipTriggers(false);
       if (loopChanged) refreshLoop();
       else if (!state.animated) drawFrame(0);
     },
