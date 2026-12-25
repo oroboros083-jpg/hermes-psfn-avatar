@@ -144,6 +144,15 @@ def test_register_and_hooks() -> None:
     assert st["activity"] == "idle"
 
 
+def test_every_reaction_and_mood_ships_its_clip() -> None:
+    state = sys.modules["hermes_psfn_avatar_testpkg.state"]
+    wanted = {**state.REACTION_CLIPS, **state.MOOD_CLIPS}
+    missing = {name: clip for name, clip in wanted.items() if not (ROOT / "clips" / clip).is_file()}
+    assert not missing, missing
+    assert set(state.MOOD_CLIPS) == set(state.MOOD_NAMES) - {"neutral"}
+    assert state.apply_performance(mood="curiosity", reaction="none")["clip"] == state.MOOD_CLIPS["curiosity"]
+
+
 def test_psfn_lite_emotion_projection() -> None:
     projected = plugin_pkg.normalize_psfn_emotion_payload(
         {
@@ -260,6 +269,7 @@ def test_dashboard_api_routes() -> None:
 if __name__ == "__main__":
     try:
         test_register_and_hooks()
+        test_every_reaction_and_mood_ships_its_clip()
         test_psfn_lite_emotion_projection()
         test_dashboard_api_routes()
         print("All Python plugin + FastAPI route tests passed.")

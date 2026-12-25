@@ -10,6 +10,7 @@ When `hermes-psfn-avatar` is enabled, a 3D VRM / Holo-Rig character floats in th
 ## Automatic Behavior
 You do not need to call a tool on every turn:
 - The avatar automatically shifts to **Thinking** while you reason, **Tool Activity** while tools run, **Talking** with lip-sync while you stream a reply, and **Idle** (breathing, blinking, spring-bone hair/ears/tail physics) between turns.
+- The mood you set stays on the avatar's face until the reply has been spoken, also when you send a reaction with it.
 - When **PSFN Lite** (`psfn_lite`) is active in the same Hermes profile, the avatar continuously mirrors the companion's authoritative VAD vector and 28-class GoEmotions state.
 
 ## Deliberate Emotes & Stage Directions

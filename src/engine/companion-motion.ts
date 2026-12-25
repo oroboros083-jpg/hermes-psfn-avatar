@@ -20,7 +20,8 @@ const ALIASES: Readonly<Record<string, string>> = {
 export interface CompanionMotionHandle {
   readonly moodNames: readonly string[];
   readonly controlledBones: readonly string[];
-  update(dt: number): void;
+  /** moodClipShare: how far (0..1) a mood's own clip is playing. */
+  update(dt: number, moodClipShare?: number): void;
 }
 
 export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotionHandle | null> {
@@ -46,7 +47,10 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
     rest: Quaternion;
     inverseRest: Quaternion;
     poses: Map<string, Quaternion>;
+    withClip: boolean;
   }> = [];
+  // Optional: bones whose poses correct a mood's own clip, and would bend the body wrongly over any other.
+  const withClip = new Set(Array.isArray(data.withClip) ? data.withClip : []);
   const wrappers = new Map<Object3D, Object3D>();
 
   for (const [name, rawItem] of Object.entries(data.bones)) {
@@ -85,6 +89,7 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
       rest,
       inverseRest: rest.clone().invert(),
       poses,
+      withClip: withClip.has(name),
     });
   }
 
@@ -107,7 +112,7 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
   return {
     moodNames,
     controlledBones: controls.map((c) => c.name),
-    update(dt: number) {
+    update(dt: number, moodClipShare = 1) {
       const weights = new Map<string, number>();
       for (const mood of moodNames) {
         const raw = vrm.expressionManager?.getValue(mood) ?? 0;
@@ -120,10 +125,11 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
       }
       let sum = 0;
       for (const w of weights.values()) sum += w;
-      const scale = 1 / Math.max(1, sum);
-      const neutralWeight = Math.max(0, 1 - sum);
 
       for (const c of controls) {
+        const share = c.withClip ? moodClipShare : 1;
+        const scale = share / Math.max(1, sum * share);
+        const neutralWeight = Math.max(0, 1 - sum * share);
         mix.set(
           c.rest.x * neutralWeight,
           c.rest.y * neutralWeight,

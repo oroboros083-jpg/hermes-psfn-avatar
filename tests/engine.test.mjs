@@ -131,6 +131,44 @@ test('3D Holo-Rig, VrmClipPlayer, CompanionPlayer mood envelopes, and emotion ma
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(clipPlayer.url.endsWith('Neutral_Idle_01.json'));
 
+  // A mood outlasts its clip while a reply is spoken, and leaves the face soon after the last word
+  const step = async (seconds) => {
+    for (let t = 0; t < seconds; t += 0.05) {
+      companion.update(0.05, { enabled: true });
+      await new Promise((r) => setImmediate(r));
+    }
+  };
+  const face = (mood) => holo.expressionManager.getValue(mood);
+  await companion.preview('./clips/Joy_Mood_01.json', false);
+  audio.speechTime = 0.2;
+  await step(0.5);
+  assert.equal(companion.moodClipShare, 1);
+  await step(9.5);
+  assert.equal(companion.state, 'Talking');
+  assert.equal(face('joy'), 1);
+  assert.equal(companion.moodClipShare, 0);
+  audio.speechTime = null;
+  await step(2.5);
+  assert.equal(face('joy'), 0);
+
+  // A reaction wears the mood it was sent with, while its clip leaves clip-bound poses alone
+  await companion.preview('./clips/Wave_Reaction_01.json', false, 'pride');
+  await step(0.5);
+  assert.equal(face('pride'), 1);
+  assert.equal(companion.moodClipShare, 0);
+  await step(4);
+  assert.equal(face('pride'), 0);
+
+  // The mood that was sent wins over the clip's own, and a clip that fails to load does not take the face with it
+  await companion.preview('./clips/Amusement_Mood_01.json', false, 'embarrassment');
+  await step(0.5);
+  assert.equal(face('embarrassment'), 1);
+  assert.equal(companion.moodClipShare, 0);
+  companion.showMood('sadness', 2.4);
+  await assert.rejects(companion.preview('./clips/Missing.json', false, 'sadness'));
+  await step(0.5);
+  assert.equal(face('sadness'), 1);
+
   companion.dispose();
   holo.dispose();
 });

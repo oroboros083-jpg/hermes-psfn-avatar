@@ -52,7 +52,7 @@ REACTION_CLIPS: dict[str, str] = {
     "thanks": "Thanks_Reaction_01.json",
     "reach": "Reach_Reaction_01.json",
     "surprise": "Surprise_Reaction_01.json",
-    "laugh": "Laugh_Reaction_02.json",
+    "laugh": "Amusement_Mood_01.json",
     "shrug": "Shrug_Reaction_02.json",
     "headpat": "Celebrate_Reaction_01.json",
     "petting": "Nod_Reaction_01.json",
@@ -338,7 +338,8 @@ def apply_performance(
             patch["emotional_base"] = DISCRETE_TO_BASE.get(clean_mood, "neutral")
             if vad is None:
                 patch["vad"] = dict(MOOD_DEFAULT_VAD.get(clean_mood, MOOD_DEFAULT_VAD["neutral"]))
-            if clip is None and reaction is None and clean_mood in MOOD_CLIPS:
+            no_reaction = (reaction or "").strip().lower() in ("none", "clear", "")
+            if clip is None and no_reaction and clean_mood in MOOD_CLIPS:
                 patch["clip"] = MOOD_CLIPS[clean_mood]
 
     if vad is not None and isinstance(vad, dict):

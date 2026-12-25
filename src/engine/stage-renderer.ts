@@ -151,6 +151,8 @@ export interface StageRendererHandle {
   dispose(): void;
 }
 
+/** Seconds a mood shows when neither a clip nor speech keeps it up. */
+const MOOD_PULSE_SEC = 2.4;
 const PRESET_EXPRESSIONS = ['happy', 'relaxed', 'surprised', 'sad', 'angry'] as const;
 
 export function createStageRenderer(options: StageRendererOptions): StageRendererHandle {
@@ -315,6 +317,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
   let lastAppliedMood = 'neutral';
   let lastAppliedClipFile: string | null = null;
   let lastAppliedReaction: string | null = null;
+  let lastPlayedSpeechId = 0;
   let moodHoldSec = 0;
   let moodPulseWeight = 0;
   let activePulsePreset: (typeof PRESET_EXPRESSIONS)[number] | null = null;
@@ -627,6 +630,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     currentLabel = label;
     tuning = readModelTuning(label);
     currentVrm = vrm;
+    // Moods stay on the face during speech, and one that overrides the mouth would freeze it for the whole reply.
+    for (const expression of vrm?.expressionManager?.expressions ?? []) expression.overrideMouth = 'none';
     companionMotion = motion;
     currentSceneRoots = [...gltf.scenes];
     currentFormat = vrm ? `VRM ${vrm.meta.metaVersion === '0' ? '0.x' : '1.0'} · ${label}` : `GLB · ${label}`;
@@ -644,19 +649,19 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     await wireClipRuntime(generation);
   }
 
-  async function playClipByFile(clipFile: string, loop = false): Promise<void> {
+  async function playClipByFile(clipFile: string, loop = false, mood: string | null = null): Promise<void> {
     if (!companionPlayer || !clipLibrary.length) return;
     const clean = clipFile.split('/').pop() ?? clipFile;
     const match = clipLibrary.find((c) => (c.url.split('/').pop() ?? c.url) === clean);
     const targetUrl = match ? match.url : clean;
     try {
-      await companionPlayer.preview(targetUrl, loop);
+      await companionPlayer.preview(targetUrl, loop, mood);
     } catch {
       // Fall back to automatic idle/talking state if clip is missing
     }
   }
 
-  function applyMoodAndClipTriggers(force = false): void {
+  function applyMoodAndClipTriggers(force = false, newReply = false): void {
     const expr = getExpressionAdapter();
     if (expr) {
       if (lastAppliedMood && lastAppliedMood !== state.mood) {
@@ -677,34 +682,49 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
         const preset = VRM_PRESET_FOR_BASE[state.emotionalBase];
         if (preset && state.mood !== 'neutral') {
           activePulsePreset = preset;
-          moodHoldSec = 2.4;
+          moodHoldSec = MOOD_PULSE_SEC;
         } else {
           moodHoldSec = 0;
         }
+      }
+      // The face answers every mood and reply at once. A clip may still be loading, be missing, or have to wait for a tool.
+      if (!force && state.mood !== 'neutral' && (newReply || state.mood !== lastAppliedMood)) {
+        companionPlayer?.showMood(state.mood, MOOD_PULSE_SEC);
+      } else if (newReply && state.mood === 'neutral') {
+        companionPlayer?.releaseMood();
       }
       lastAppliedMood = state.mood;
     }
 
     const isThinkingOrTool = state.activity === 'thinking' || state.activity === 'tool';
-    if (isThinkingOrTool && companionPlayer?.mode === 'preview' && !state.reaction) {
-      companionPlayer.setMode('auto');
-    }
+    const reaction = state.reaction === 'none' ? null : state.reaction;
+    if (isThinkingOrTool && companionPlayer?.mode === 'preview' && !reaction) companionPlayer.interruptClip();
 
     if (force) {
       lastAppliedClipFile = state.clipFile;
-      lastAppliedReaction = state.reaction;
+      lastAppliedReaction = reaction;
+      lastPlayedSpeechId = state.speechId;
       return;
     }
 
+    // Hosts also clear the reaction when they fade the caption, which must not play its clip again.
+    if (!reaction) lastAppliedReaction = null;
+    // A new reply plays its mood's clip again even when the last reply had the same mood.
+    const moodAgain =
+      state.speechId !== lastPlayedSpeechId &&
+      clipLibrary.some((c) => c.expression === state.mood && c.url.split('/').pop() === state.clipFile);
     if (
       state.clipFile &&
       !isThinkingOrTool &&
-      (state.clipFile !== lastAppliedClipFile || state.reaction !== lastAppliedReaction)
+      (state.clipFile !== lastAppliedClipFile || reaction !== lastAppliedReaction || moodAgain)
     ) {
       lastAppliedClipFile = state.clipFile;
-      lastAppliedReaction = state.reaction;
+      lastAppliedReaction = reaction;
+      lastPlayedSpeechId = state.speechId;
       if (state.clipFile !== 'Neutral_Idle_01.json') {
-        void playClipByFile(state.clipFile, false);
+        // A clip that had to wait may start after the host has reset the mood, so the face keeps the one it wears.
+        const mood = state.mood === 'neutral' ? companionPlayer?.activeMood?.name : state.mood;
+        void playClipByFile(state.clipFile, false, mood ?? null);
       }
     }
   }
@@ -715,8 +735,9 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     // Drive talking animation & mouth visemes from the text of the current reply
     const tts = speechCadence.sample(dt);
     if (tts.speaking && !state.muted) {
-      if (companionPlayer?.mode === 'preview' && !state.reaction) {
-        companionPlayer.setMode('auto');
+      // A mood or reaction clip plays to its end before the talking gestures take over. Only a looping one must be stopped.
+      if (companionPlayer?.mode === 'preview' && !companionPlayer.previewLoading && clipPlayer?.loop) {
+        companionPlayer.setMode('auto', true);
       }
       speechPhaseSec += dt;
       audioClock.speechTime = speechPhaseSec;
@@ -861,8 +882,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
 
     if (expr) {
       const speaking = audioClock.speechTime !== null;
-      // Smoothly pulse and decay facial mood preset back to neutral so the face never gets stuck in a smile
-      if (moodHoldSec > 0 && !speaking) {
+      // Until there is a player to show the mood, pulse its preset instead.
+      if (moodHoldSec > 0 && !speaking && !companionPlayer) {
         moodHoldSec = Math.max(0, moodHoldSec - dt);
         moodPulseWeight = Math.min(1, moodPulseWeight + (dt > 0 ? dt * 4.0 : 1));
       } else {
@@ -918,7 +939,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     }
 
     applyCursorGaze(dt, expr);
-    companionMotion?.update(dt);
+    companionMotion?.update(dt, companionPlayer?.moodClipShare ?? 0);
     gltfMixer?.update(dt);
     holoAvatar?.update(dt, elapsedSec);
     currentVrm?.update(dt);
@@ -977,10 +998,11 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
       if (disposed) return;
       const presetChanged = state.cameraPreset !== next.cameraPreset;
       const loopChanged = state.active !== next.active || state.animated !== next.animated;
+      const newReply = next.speechId !== state.speechId && next.speechSpoken !== '';
       if (next.speechId !== state.speechId) speechCadence.noteReply(next.speechSpoken);
       state = next;
       if (presetChanged) applyCameraFraming();
-      applyMoodAndClipTriggers(false);
+      applyMoodAndClipTriggers(false, newReply);
       if (loopChanged) refreshLoop();
       else if (!state.animated) drawFrame(0);
     },
