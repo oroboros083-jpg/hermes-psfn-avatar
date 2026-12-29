@@ -370,11 +370,13 @@ export class CompanionPlayer {
         if (nextState !== this.state) void this.select(nextState);
       }
       this.body.update(dt);
-      const loopsBeforeAdvance = this.state === 'Thinking' ? 1 : 2;
+      const [loopsBeforeAdvance, secondsBeforeAdvance] = this.state === 'Thinking' ? [1, 3] : [2, 8];
       if (
         this.mode !== 'preview' &&
         !this.selecting &&
         this.body.completedLoops >= loopsBeforeAdvance &&
+        // A model may bring a very short loop, which would otherwise give way to the next clip at once.
+        this.body.completedLoops * this.body.duration >= secondsBeforeAdvance &&
         this.state
       ) {
         this.body.completedLoops = 0;

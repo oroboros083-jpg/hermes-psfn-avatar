@@ -112,7 +112,7 @@ export class VrmClipPlayer {
   private _cache = new Map<string, Promise<BakedMotionClip>>();
   private _loadSequence = 0;
   private _coreRoot0 = new Vector3();
-  /** The pose each bone was last given here, without the gaze on top. */
+  /** The pose each bone was last given by a clip, without fade, bend or gaze, so that a later clip that holds it does not keep those. */
   private _posed = new Map<string, Quaternion>();
   private _fade: {
     duration: number;
@@ -280,31 +280,31 @@ export class VrmClipPlayer {
     for (const m of this._maps) {
       if (m.held) {
         m.node.quaternion.copy(m.held);
-        m.node.updateMatrixWorld(true);
-        continue;
+      } else {
+        const q0 = this._q.fromArray(this.clip.globalQuat[f0]![m.coreIdx]!).normalize();
+        const q1 = this._q2.fromArray(this.clip.globalQuat[f1]![m.coreIdx]!).normalize();
+        q0.slerp(q1, a);
+        if (blend) {
+          q0.slerp(q1.fromArray(this.clip.globalQuat[0]![m.coreIdx]!).normalize(), blend);
+        }
+        const targetGlobal = q0.clone().multiply(m.coreRestInv).multiply(m.vrmRestGlobal);
+        const clearance = this.clip.authored ? undefined : WORLD_ARM_CLEARANCE_OFFSETS[m.vrmName];
+        if (clearance && this.armClearance > 0) {
+          targetGlobal.premultiply(
+            this.armClearance === 1 ? clearance : this._q3.identity().slerp(clearance, this.armClearance),
+          );
+        }
+        const parentGlobal = m.node.parent
+          ? m.node.parent.getWorldQuaternion(new Quaternion())
+          : new Quaternion();
+        m.node.quaternion.copy(parentGlobal.clone().invert().multiply(targetGlobal));
       }
-      const q0 = this._q.fromArray(this.clip.globalQuat[f0]![m.coreIdx]!).normalize();
-      const q1 = this._q2.fromArray(this.clip.globalQuat[f1]![m.coreIdx]!).normalize();
-      q0.slerp(q1, a);
-      if (blend) {
-        q0.slerp(q1.fromArray(this.clip.globalQuat[0]![m.coreIdx]!).normalize(), blend);
-      }
-      const targetGlobal = q0.clone().multiply(m.coreRestInv).multiply(m.vrmRestGlobal);
-      const clearance = this.clip.authored ? undefined : WORLD_ARM_CLEARANCE_OFFSETS[m.vrmName];
-      if (clearance && this.armClearance > 0) {
-        targetGlobal.premultiply(
-          this.armClearance === 1 ? clearance : this._q3.identity().slerp(clearance, this.armClearance),
-        );
-      }
+      this._posed.set(m.vrmName, m.node.quaternion.clone());
       const bend = bends?.get(m.vrmName);
       if (bend) {
         const degrees = MathUtils.lerp(trackAt(bend, this.t), trackAt(bend, 0), blend);
-        targetGlobal.multiply(this._q3.setFromAxisAngle(m.bendAxis, MathUtils.degToRad(degrees)));
+        m.node.quaternion.multiply(this._q3.setFromAxisAngle(m.bendAxis, MathUtils.degToRad(degrees)));
       }
-      const parentGlobal = m.node.parent
-        ? m.node.parent.getWorldQuaternion(new Quaternion())
-        : new Quaternion();
-      m.node.quaternion.copy(parentGlobal.clone().invert().multiply(targetGlobal));
       m.node.updateMatrixWorld(true);
     }
 
@@ -333,6 +333,5 @@ export class VrmClipPlayer {
       }
     }
     if (fadeWeight === 1) this._fade = null;
-    for (const m of this._maps) this._posed.set(m.vrmName, m.node.quaternion.clone());
   }
 }
