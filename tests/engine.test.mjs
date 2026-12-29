@@ -38,6 +38,7 @@ test('3D Holo-Rig, VrmClipPlayer, CompanionPlayer mood envelopes, and emotion ma
         export * from './src/engine/holo-avatar.ts';
         export * from './src/engine/vrm-clip-player.ts';
         export * from './src/engine/companion-player.ts';
+        export * from './src/engine/model-motions.ts';
       `,
       resolveDir: ROOT,
       loader: 'ts',
@@ -168,6 +169,38 @@ test('3D Holo-Rig, VrmClipPlayer, CompanionPlayer mood envelopes, and emotion ma
   await assert.rejects(companion.preview('./clips/Missing.json', false, 'sadness'));
   await step(0.5);
   assert.equal(face('sadness'), 1);
+
+  // A clip without a mood moves the face the way the model asks, until a mood takes the face over
+  const { parseModelMotions } = mod;
+  const quats = Buffer.from(new Int16Array([0, 0, 0, 32767, 0, 0, 0, 32767]).buffer).toString('base64');
+  const own = { fps: 2, frames: 2, bones: ['rightHand'], rootPos: [[0, 0, 0], [0, 0, 0]], quats };
+  const brought = (extra) => parseModelMotions({ psfnMotions: { schema: 'psfn.model-motions/1', clips: { 'Pride_Mood_01.json': own }, faces: { 'Wave_Reaction_01.json': { smile: [[0, 0], [0.5, 1], [4, 1]] } }, ...extra } });
+  companion.clipFaces = brought({}).faces;
+  await companion.preview('./clips/Wave_Reaction_01.json', false);
+  await step(1.5);
+  assert.equal(face('smile') > 0.95, true);
+  companion.showMood('sadness', 5);
+  await step(1.2);
+  assert.equal(face('smile') < 0.01, true);
+  companion.releaseMood();
+  await step(3);
+  assert.equal(face('smile'), 0);
+
+  // A model can tip a bone further along with a clip
+  const headAt = async (bends) => {
+    companion.body.bends = brought({ bends }).bends;
+    await companion.preview('./clips/Wave_Reaction_01.json', false);
+    await step(1.5);
+    return companion.body.getBoneNode('head').quaternion.clone();
+  };
+  const [plain, lifted] = [await headAt({}), await headAt({ 'Wave_Reaction_01.json': { head: [[0, 0], [1, -20], [4, -20]] } })];
+  assert.equal(Math.abs((plain.angleTo(lifted) * 180) / Math.PI - 20) < 0.5, true);
+
+  // The clips a model brings use its own bone names; a model without any keeps the stock ones
+  assert.deepEqual(brought({}).clips.get('Pride_Mood_01.json').globalQuat[1], [[0, 0, 0, 1]]);
+  assert.equal(parseModelMotions({}).clips.size, 0);
+  assert.throws(() => brought({ schema: 'other' }));
+  assert.throws(() => brought({ faces: { x: { smile: [[1, 0], [0, 1]] } } }));
 
   companion.dispose();
   holo.dispose();

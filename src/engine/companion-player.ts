@@ -5,6 +5,7 @@
  * Ported from /home/vega/Projects/psfn/avatar-demo/companion-player.js.
  */
 
+import { trackAt, type FaceTracks } from './model-motions.ts';
 import type { VrmClipPlayer } from './vrm-clip-player.ts';
 
 export interface ExpressionAdapter {
@@ -94,6 +95,9 @@ export class CompanionPlayer {
   /** `left` never runs out while somebody speaks, so a mood lasts as long as the reply it belongs to. */
   activeMood: { name: string; from: number; elapsed: number; left: number } | null = null;
   private lastMood: string | null = null;
+  /** What the model does with its face during a clip, by file name. */
+  clipFaces: ReadonlyMap<string, FaceTracks> = new Map();
+  private shownFaces = new Map<string, number>();
 
   constructor(
     body: VrmClipPlayer,
@@ -131,6 +135,8 @@ export class CompanionPlayer {
     }
     this.moodOverlays.clear();
     this.activeMood = null;
+    for (const name of this.shownFaces.keys()) this.writeExpression(name, 0);
+    this.shownFaces.clear();
   }
 
   writeExpression(name: string, value: number): void {
@@ -147,6 +153,7 @@ export class CompanionPlayer {
   resetExpressions(): void {
     this.activeMood = null;
     this.moodOverlays.clear();
+    this.shownFaces.clear();
     this.expressions?.resetValues?.();
   }
 
@@ -179,7 +186,8 @@ export class CompanionPlayer {
     const base = 0;
     let overlay = this.moodOverlays.get(name);
     if (!overlay) {
-      overlay = { base, weight: 0, release: null };
+      // A clip may already show this expression, which then goes on from there.
+      overlay = { base, weight: Math.min(1, Math.max(0, this.clipFace(name))), release: null };
       this.moodOverlays.set(name, overlay);
     }
     overlay.release = null;
@@ -214,6 +222,35 @@ export class CompanionPlayer {
     }
   }
 
+  /** How far the current clip's own face shows an expression. */
+  clipFace(name: string): number {
+    return this.shownFaces.get(name) ?? 0;
+  }
+
+  /** Moves the face, and what follows it, along with a clip. A mood other than the clip's own takes its place. */
+  private updateClipFace(dt: number): void {
+    const file = this.body.url?.split('/').pop() ?? '';
+    const tracks = this.body.playing ? this.clipFaces.get(file) : undefined;
+    let worn = 0;
+    const own = this.moodOfClip(this.body.url);
+    for (const [name, overlay] of this.moodOverlays) if (name !== own) worn = Math.max(worn, overlay.weight);
+    for (const name of new Set([...(tracks?.keys() ?? []), ...this.shownFaces.keys()])) {
+      // The mood itself drives this expression now.
+      if (this.moodOverlays.has(name)) {
+        this.shownFaces.delete(name);
+        continue;
+      }
+      const track = tracks?.get(name);
+      const target = track ? trackAt(track, this.body.t) * (1 - worn) : 0;
+      const before = this.shownFaces.get(name) ?? 0;
+      // Eased, so that a change of clip in the middle of a track does not make the face jump.
+      const shown = before + (target - before) * (1 - Math.exp(-dt / 0.08));
+      if (target === 0 && shown < 0.001) this.shownFaces.delete(name);
+      else this.shownFaces.set(name, shown);
+      this.writeExpression(name, this.shownFaces.get(name) ?? 0);
+    }
+  }
+
   setMode(mode: string, keepMood = false): void {
     if (!keepMood) this.releaseMood();
     this.mode = mode;
@@ -235,7 +272,8 @@ export class CompanionPlayer {
       if (sequence !== this.sequence) return;
       this.body.play({ loop, fadeSeconds: 0.4 });
       const name = mood ?? this.moodOfClip(url);
-      if (name) this.showMood(name, loop ? Infinity : this.body.duration - MOOD_RELEASE_SEC);
+      // A model may bring a clip shorter than a mood takes to appear, so the mood gets a moment of its own.
+      if (name) this.showMood(name, loop ? Infinity : Math.max(MOOD_LINGER_SEC, this.body.duration - MOOD_RELEASE_SEC));
       this.onState?.('Preview', url.split('/').pop());
     } catch (error) {
       if (sequence === this.sequence) this.setMode('auto', true);
@@ -332,11 +370,13 @@ export class CompanionPlayer {
         if (nextState !== this.state) void this.select(nextState);
       }
       this.body.update(dt);
-      const loopsBeforeAdvance = this.state === 'Thinking' ? 1 : 2;
+      const [loopsBeforeAdvance, secondsBeforeAdvance] = this.state === 'Thinking' ? [1, 3] : [2, 8];
       if (
         this.mode !== 'preview' &&
         !this.selecting &&
         this.body.completedLoops >= loopsBeforeAdvance &&
+        // A model may bring a very short loop, which would otherwise give way to the next clip at once.
+        this.body.completedLoops * this.body.duration >= secondsBeforeAdvance &&
         this.state
       ) {
         this.body.completedLoops = 0;
@@ -345,6 +385,7 @@ export class CompanionPlayer {
     }
 
     this.updateMood(dt);
+    this.updateClipFace(dt);
 
     const target = speaking ? this.audio.speechLevel : 0;
     if (speaking || this.level > 0) {

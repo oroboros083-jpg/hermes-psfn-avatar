@@ -31,6 +31,7 @@ import {
 } from './companion-player.ts';
 import { VRM_PRESET_FOR_BASE, type EmotionalBase } from './emotion-mapping.ts';
 import { createHoloAvatar, type HoloAvatarHandle } from './holo-avatar.ts';
+import { readModelMotions, type ModelMotions } from './model-motions.ts';
 import { disposeAvatarScenes, loadAvatarFromArrayBuffer, LocalAvatarError } from './load-avatar.ts';
 import { createSpeechCadence } from './speech-cadence.ts';
 import { VrmClipPlayer, type BakedMotionClip, type ClipFetcher } from './vrm-clip-player.ts';
@@ -247,6 +248,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
   let currentSceneRoots: Object3D[] = [];
   let gltfMixer: AnimationMixer | null = null;
   let companionMotion: CompanionMotionHandle | null = null;
+  /** Clips the loaded model brings with it. */
+  let motions: ModelMotions | null = null;
   let clipPlayer: VrmClipPlayer | null = null;
   let companionPlayer: CompanionPlayer | null = null;
   let clipLibrary: ClipManifestEntry[] = [];
@@ -381,6 +384,13 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     const em = currentVrm?.expressionManager;
     if (!em) return null;
     const isVrm0 = currentVrm?.meta?.metaVersion === '0';
+    const moodOnPreset = (preset: string): number => {
+      let strongest = 0;
+      for (const [mood, weight] of customMoodWeights) {
+        if (MOOD_TO_VRM_PRESET[mood] === preset) strongest = Math.max(strongest, weight);
+      }
+      return strongest * (isVrm0 && (preset === 'happy' || preset === 'relaxed') ? 0.36 : 0.6);
+    };
     return {
       getValue: (name: string) => {
         const lower = name.toLowerCase();
@@ -400,7 +410,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
           isVrm0 && (lower === 'happy' || lower === 'joy' || lower === 'relaxed' || lower === 'fun')
             ? clamped * 0.38
             : clamped;
-        em.setValue(name, directWeight);
+        // A clip's own face may use the preset a mood shows through, and must not wipe that mood.
+        em.setValue(name, Math.max(directWeight, moodOnPreset(lower)));
 
         const mapped = MOOD_TO_VRM_PRESET[lower];
         if (mapped) {
@@ -409,14 +420,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
           } else {
             customMoodWeights.set(lower, clamped);
           }
-          let maxForMapped = 0;
-          for (const [k, v] of customMoodWeights) {
-            if (MOOD_TO_VRM_PRESET[k] === mapped && v > maxForMapped) {
-              maxForMapped = v;
-            }
-          }
-          const presetScale = isVrm0 && (mapped === 'happy' || mapped === 'relaxed') ? 0.36 : 0.6;
-          em.setValue(mapped, maxForMapped * presetScale);
+          em.setValue(mapped, moodOnPreset(mapped));
         }
       },
       resetValues: () => {
@@ -517,6 +521,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     currentLabel = '';
     tuning = MODEL_TUNING_DEFAULT;
     companionMotion = null;
+    motions = null;
     if (gltfMixer) {
       gltfMixer.stopAllAction();
       gltfMixer = null;
@@ -550,13 +555,18 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
   async function wireClipRuntime(generation: number): Promise<void> {
     const hips = getBoneNode('hips');
     const hipsRest = hips ? hips.position.clone() : null;
-    const body = new VrmClipPlayer(getBoneNode, hipsRest, fetchClip);
+    const own = motions;
+    const body = new VrmClipPlayer(getBoneNode, hipsRest, async (url) => own?.clips.get(url.split('/').pop() ?? url) ?? fetchClip(url));
     body.armClearance = holoAvatar ? 1 : tuning.armSpread;
     const player = new CompanionPlayer(body, getExpressionAdapter(), audioClock, {
       onState: (st, detail) => {
         onStatus?.({ format: currentFormat, state: detail ? `${st} · ${detail}` : st });
       },
     });
+    if (own) {
+      player.clipFaces = own.faces;
+      body.bends = own.bends;
+    }
     clipPlayer = body;
     companionPlayer = player;
 
@@ -642,6 +652,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     currentVrm = vrm;
     if (vrm) freeMouth(vrm);
     companionMotion = motion;
+    motions = vrm ? readModelMotions(gltf) : null;
     currentSceneRoots = [...gltf.scenes];
     currentFormat = vrm ? `VRM ${vrm.meta.metaVersion === '0' ? '0.x' : '1.0'} · ${label}` : `GLB · ${label}`;
     scene.add(gltf.scene);
@@ -905,6 +916,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
 
     if (expr) {
       const speaking = audioClock.speechTime !== null;
+      // What a clip does with the face was set by the player above, and the writes below must keep it.
+      const acted = (name: string): number => companionPlayer?.clipFace(name) ?? 0;
       // Until there is a player to show the mood, pulse its preset instead.
       if (moodHoldSec > 0 && !speaking && !companionPlayer) {
         moodHoldSec = Math.max(0, moodHoldSec - dt);
@@ -916,7 +929,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
       for (const name of PRESET_EXPRESSIONS) {
         if (name === activePulsePreset && moodPulseWeight > 0.001) {
           expr.setValue(name, moodPulseWeight * 0.45);
-        } else if (customMoodWeights.size === 0) {
+        } else if (customMoodWeights.size === 0 && !acted(name)) {
           expr.setValue(name, 0);
         }
       }
@@ -928,9 +941,9 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
       const blink = state.animated
         ? Math.max(0, 1 - Math.abs(((elapsedSec % 4.4) - 4.1) / 0.11))
         : 0;
-      expr.setValue('blink', state.emotionalBase === 'asleep' ? 1 : blink);
+      expr.setValue('blink', state.emotionalBase === 'asleep' ? 1 : Math.max(blink, acted('blink')));
       // VRM 1.0 & 0.x vowel visemes, laid out from the words of the reply being spoken
-      for (const v of VOWELS) expr.setValue(v, speaking ? Math.min(1, visemeWeights[v]) : 0);
+      for (const v of VOWELS) expr.setValue(v, Math.max(speaking ? Math.min(1, visemeWeights[v]) : 0, acted(v)));
     }
 
     if (!clipPlayer?.playing) {
