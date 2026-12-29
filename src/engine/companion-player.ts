@@ -186,7 +186,8 @@ export class CompanionPlayer {
     const base = 0;
     let overlay = this.moodOverlays.get(name);
     if (!overlay) {
-      overlay = { base, weight: 0, release: null };
+      // A clip may already show this expression, which then goes on from there.
+      overlay = { base, weight: Math.min(1, Math.max(0, this.clipFace(name))), release: null };
       this.moodOverlays.set(name, overlay);
     }
     overlay.release = null;
@@ -219,6 +220,11 @@ export class CompanionPlayer {
         this.moodOverlays.delete(name);
       }
     }
+  }
+
+  /** How far the current clip's own face shows an expression. */
+  clipFace(name: string): number {
+    return this.shownFaces.get(name) ?? 0;
   }
 
   /** Moves the face, and what follows it, along with a clip. A mood other than the clip's own takes its place. */
@@ -266,7 +272,8 @@ export class CompanionPlayer {
       if (sequence !== this.sequence) return;
       this.body.play({ loop, fadeSeconds: 0.4 });
       const name = mood ?? this.moodOfClip(url);
-      if (name) this.showMood(name, loop ? Infinity : this.body.duration - MOOD_RELEASE_SEC);
+      // A model may bring a clip shorter than a mood takes to appear, so the mood gets a moment of its own.
+      if (name) this.showMood(name, loop ? Infinity : Math.max(MOOD_LINGER_SEC, this.body.duration - MOOD_RELEASE_SEC));
       this.onState?.('Preview', url.split('/').pop());
     } catch (error) {
       if (sequence === this.sequence) this.setMode('auto', true);

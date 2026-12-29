@@ -384,6 +384,13 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     const em = currentVrm?.expressionManager;
     if (!em) return null;
     const isVrm0 = currentVrm?.meta?.metaVersion === '0';
+    const moodOnPreset = (preset: string): number => {
+      let strongest = 0;
+      for (const [mood, weight] of customMoodWeights) {
+        if (MOOD_TO_VRM_PRESET[mood] === preset) strongest = Math.max(strongest, weight);
+      }
+      return strongest * (isVrm0 && (preset === 'happy' || preset === 'relaxed') ? 0.36 : 0.6);
+    };
     return {
       getValue: (name: string) => {
         const lower = name.toLowerCase();
@@ -403,7 +410,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
           isVrm0 && (lower === 'happy' || lower === 'joy' || lower === 'relaxed' || lower === 'fun')
             ? clamped * 0.38
             : clamped;
-        em.setValue(name, directWeight);
+        // A clip's own face may use the preset a mood shows through, and must not wipe that mood.
+        em.setValue(name, Math.max(directWeight, moodOnPreset(lower)));
 
         const mapped = MOOD_TO_VRM_PRESET[lower];
         if (mapped) {
@@ -412,14 +420,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
           } else {
             customMoodWeights.set(lower, clamped);
           }
-          let maxForMapped = 0;
-          for (const [k, v] of customMoodWeights) {
-            if (MOOD_TO_VRM_PRESET[k] === mapped && v > maxForMapped) {
-              maxForMapped = v;
-            }
-          }
-          const presetScale = isVrm0 && (mapped === 'happy' || mapped === 'relaxed') ? 0.36 : 0.6;
-          em.setValue(mapped, maxForMapped * presetScale);
+          em.setValue(mapped, moodOnPreset(mapped));
         }
       },
       resetValues: () => {
@@ -915,6 +916,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
 
     if (expr) {
       const speaking = audioClock.speechTime !== null;
+      // What a clip does with the face was set by the player above, and the writes below must keep it.
+      const acted = (name: string): number => companionPlayer?.clipFace(name) ?? 0;
       // Until there is a player to show the mood, pulse its preset instead.
       if (moodHoldSec > 0 && !speaking && !companionPlayer) {
         moodHoldSec = Math.max(0, moodHoldSec - dt);
@@ -926,7 +929,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
       for (const name of PRESET_EXPRESSIONS) {
         if (name === activePulsePreset && moodPulseWeight > 0.001) {
           expr.setValue(name, moodPulseWeight * 0.45);
-        } else if (customMoodWeights.size === 0) {
+        } else if (customMoodWeights.size === 0 && !acted(name)) {
           expr.setValue(name, 0);
         }
       }
@@ -938,9 +941,9 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
       const blink = state.animated
         ? Math.max(0, 1 - Math.abs(((elapsedSec % 4.4) - 4.1) / 0.11))
         : 0;
-      expr.setValue('blink', state.emotionalBase === 'asleep' ? 1 : blink);
+      expr.setValue('blink', state.emotionalBase === 'asleep' ? 1 : Math.max(blink, acted('blink')));
       // VRM 1.0 & 0.x vowel visemes, laid out from the words of the reply being spoken
-      for (const v of VOWELS) expr.setValue(v, speaking ? Math.min(1, visemeWeights[v]) : 0);
+      for (const v of VOWELS) expr.setValue(v, Math.max(speaking ? Math.min(1, visemeWeights[v]) : 0, acted(v)));
     }
 
     if (!clipPlayer?.playing) {

@@ -61,14 +61,27 @@ function readClip(raw: unknown): BakedMotionClip {
     throw new Error('Model motion: invalid clip');
   }
   const frames = Number(raw.frames);
+  const fps = Number(raw.fps);
+  const rootPos = raw.rootPos;
+  // Checked here, where a bad block falls back to the stock clips: the clip player would refuse the clip and leave the model without any motion.
+  const valid =
+    raw.bones.length > 0 &&
+    Number.isInteger(frames) &&
+    frames >= 2 &&
+    Number.isFinite(fps) &&
+    fps > 0 &&
+    Array.isArray(rootPos) &&
+    rootPos.length === frames &&
+    rootPos.every((p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite));
+  if (!valid) throw new Error('Model motion: invalid clip');
   const bones = raw.bones.map(String);
   return {
     authored: true,
-    fps: Number(raw.fps),
+    fps,
     frames,
     bones,
     restGlobalQuat: bones.map(() => [0, 0, 0, 1]),
-    rootPos: raw.rootPos as number[][],
+    rootPos: rootPos as number[][],
     globalQuat: unpackQuats(raw.quats, frames, bones.length),
   };
 }

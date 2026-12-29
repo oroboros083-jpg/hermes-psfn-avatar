@@ -56,6 +56,15 @@ export const BONE_MAP: Readonly<Record<string, string | null>> = {
   LeftToeBase: 'leftToes',
 };
 
+/** Bones only a model's own clip can move, parents first. */
+const FINGER_BONES: readonly string[] = ['left', 'right'].flatMap((side) => [
+  `${side}ThumbProximal`,
+  `${side}ThumbDistal`,
+  ...['Index', 'Middle', 'Ring', 'Little'].flatMap((finger) =>
+    ['Proximal', 'Intermediate', 'Distal'].map((joint) => `${side}${finger}${joint}`),
+  ),
+]);
+
 export interface BakedMotionClip {
   /** Made for the loaded model: its bones are VRM humanoid names, its root positions are offsets of the hips from rest in metres, and its arms need no clearance added. */
   readonly authored?: boolean;
@@ -73,7 +82,10 @@ interface BoneMapEntry {
   readonly node: Object3D;
   readonly coreRestInv: Quaternion;
   readonly vrmRestGlobal: Quaternion;
-  readonly restLocal: Quaternion;
+  /** The model's left in the bone's own frame, which is turned around on a VRM 0.x model. */
+  readonly bendAxis: Vector3;
+  /** The local pose of a bone the clip leaves out. It is written every frame, because the gaze turns the head on top of what is there. */
+  readonly held: Quaternion | null;
 }
 
 export type ClipFetcher = (url: string) => Promise<BakedMotionClip>;
@@ -100,6 +112,8 @@ export class VrmClipPlayer {
   private _cache = new Map<string, Promise<BakedMotionClip>>();
   private _loadSequence = 0;
   private _coreRoot0 = new Vector3();
+  /** The pose each bone was last given here, without the gaze on top. */
+  private _posed = new Map<string, Quaternion>();
   private _fade: {
     duration: number;
     elapsed: number;
@@ -126,7 +140,7 @@ export class VrmClipPlayer {
         return (await res.json()) as BakedMotionClip;
       });
 
-    for (const name of Object.values(BONE_MAP)) {
+    for (const name of [...Object.values(BONE_MAP), ...FINGER_BONES]) {
       if (!name) continue;
       const node = getBoneNode(name);
       if (node) {
@@ -194,20 +208,21 @@ export class VrmClipPlayer {
     this.clip = clip;
     this.url = url;
     this._maps = [];
-    const bones = clip.bones;
-    for (let i = 0; i < bones.length; i++) {
-      const vrmName = clip.authored ? bones[i]! : BONE_MAP[bones[i]!];
-      if (!vrmName) continue;
-      const rest = this._rest.get(vrmName);
-      if (!rest) continue;
-      const coreRest = new Quaternion().fromArray(clip.restGlobalQuat[i]!).normalize();
+    const tracks = new Map(clip.bones.map((bone, i) => [clip.authored ? bone : BONE_MAP[bone], i]));
+    // In the order of _rest, parents first, because each bone is posed against its parent's world rotation.
+    for (const [vrmName, rest] of this._rest) {
+      const i = tracks.get(vrmName);
+      const coreRest = i === undefined ? new Quaternion() : new Quaternion().fromArray(clip.restGlobalQuat[i]!).normalize();
+      // Fingers go back to rest, since no stock clip would ever open a fist again.
+      const last = FINGER_BONES.includes(vrmName) ? undefined : this._posed.get(vrmName);
       this._maps.push({
-        coreIdx: i,
+        coreIdx: i ?? -1,
         vrmName,
         node: rest.node,
-        coreRestInv: coreRest.clone().invert(),
+        coreRestInv: coreRest.invert(),
         vrmRestGlobal: rest.global,
-        restLocal: rest.local,
+        bendAxis: LEFT.clone().applyQuaternion(rest.global.clone().invert()),
+        held: i === undefined ? (last ?? rest.local).clone() : null,
       });
     }
     this._coreRoot0 = clip.authored ? new Vector3() : new Vector3().fromArray(clip.rootPos[0]!);
@@ -263,6 +278,11 @@ export class VrmClipPlayer {
 
     const bends = this.bends.get(this.url?.split('/').pop() ?? '');
     for (const m of this._maps) {
+      if (m.held) {
+        m.node.quaternion.copy(m.held);
+        m.node.updateMatrixWorld(true);
+        continue;
+      }
       const q0 = this._q.fromArray(this.clip.globalQuat[f0]![m.coreIdx]!).normalize();
       const q1 = this._q2.fromArray(this.clip.globalQuat[f1]![m.coreIdx]!).normalize();
       q0.slerp(q1, a);
@@ -277,7 +297,10 @@ export class VrmClipPlayer {
         );
       }
       const bend = bends?.get(m.vrmName);
-      if (bend) targetGlobal.multiply(this._q3.setFromAxisAngle(LEFT, MathUtils.degToRad(trackAt(bend, this.t))));
+      if (bend) {
+        const degrees = MathUtils.lerp(trackAt(bend, this.t), trackAt(bend, 0), blend);
+        targetGlobal.multiply(this._q3.setFromAxisAngle(m.bendAxis, MathUtils.degToRad(degrees)));
+      }
       const parentGlobal = m.node.parent
         ? m.node.parent.getWorldQuaternion(new Quaternion())
         : new Quaternion();
@@ -290,7 +313,8 @@ export class VrmClipPlayer {
       if (hips) {
         const r0 = new Vector3().fromArray(this.clip.rootPos[f0]!);
         const r1 = new Vector3().fromArray(this.clip.rootPos[f1]!);
-        r0.lerp(r1, a).lerp(this._coreRoot0, blend).sub(this._coreRoot0);
+        const start = new Vector3().fromArray(this.clip.rootPos[0]!);
+        r0.lerp(r1, a).lerp(start, blend).sub(this._coreRoot0);
         const scale = this._coreRoot0.y > 1e-4 ? this.hipsRestPos.y / this._coreRoot0.y : 1;
         hips.node.position.copy(this.hipsRestPos).addScaledVector(r0, scale);
         if (fade?.root) {
@@ -309,5 +333,6 @@ export class VrmClipPlayer {
       }
     }
     if (fadeWeight === 1) this._fade = null;
+    for (const m of this._maps) this._posed.set(m.vrmName, m.node.quaternion.clone());
   }
 }
