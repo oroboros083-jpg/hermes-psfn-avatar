@@ -48,9 +48,12 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
     inverseRest: Quaternion;
     poses: Map<string, Quaternion>;
     withClip: boolean;
+    gestures: Map<string, Quaternion>;
   }> = [];
   // Optional: bones whose poses correct a mood's own clip, and would bend the body wrongly over any other.
   const withClip = new Set(Array.isArray(data.withClip) ? data.withClip : []);
+  // Optional: poses by expression name that a clip acts, such as a closed fist. Each names only the bones it moves, and takes them over from the moods.
+  const gestures = Object.entries(isRecord(data.gestures) ? data.gestures : {});
   const wrappers = new Map<Object3D, Object3D>();
 
   for (const [name, rawItem] of Object.entries(data.bones)) {
@@ -67,13 +70,15 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
     const bone = await getDep('node', rawItem.node);
     const rest = new Quaternion().fromArray(rawItem.rest as number[]).normalize();
     const poses = new Map<string, Quaternion>();
-    for (const [mood, rawPose] of Object.entries(data.poses)) {
+    const readPose = (mood: string, rawPose: unknown): Quaternion => {
       const q = isRecord(rawPose) ? rawPose[name] : null;
       if (!Array.isArray(q) || q.length !== 4 || !q.every((n) => typeof n === 'number' && Number.isFinite(n))) {
         throw new Error(`Invalid accessory pose: ${mood}/${name}`);
       }
-      poses.set(mood, new Quaternion().fromArray(q as number[]).normalize());
-    }
+      return new Quaternion().fromArray(q as number[]).normalize();
+    };
+    for (const [mood, rawPose] of Object.entries(data.poses)) poses.set(mood, readPose(mood, rawPose));
+    const moved = gestures.filter(([, rawPose]) => isRecord(rawPose) && name in rawPose);
     const pivot = new Object3D();
     pivot.name = `Expression pivot — ${name}`;
     pivot.position.copy(bone.position);
@@ -90,6 +95,7 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
       inverseRest: rest.clone().invert(),
       poses,
       withClip: withClip.has(name),
+      gestures: new Map(moved.map(([gesture, rawPose]) => [gesture, readPose(gesture, rawPose)])),
     });
   }
 
@@ -146,7 +152,11 @@ export async function createCompanionMotion(gltf: GLTF): Promise<CompanionMotion
           mix.z += q.z * k;
           mix.w += q.w * k;
         }
-        target.copy(mix).normalize().multiply(c.inverseRest);
+        target.copy(mix).normalize();
+        for (const [gesture, q] of c.gestures) {
+          target.slerp(q, Math.min(1, Math.max(0, vrm.expressionManager?.getValue(gesture) ?? 0)));
+        }
+        target.multiply(c.inverseRest);
         c.pivot.quaternion.slerp(target, dt > 0 ? 1 - Math.exp(-dt / 0.12) : 1);
         c.pivot.updateMatrix();
       }

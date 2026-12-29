@@ -4,6 +4,7 @@
  */
 
 import { Euler, MathUtils, Quaternion, Vector3, type Object3D } from 'three';
+import { trackAt, type BoneBends } from './model-motions.ts';
 
 /**
  * World-space coronal abduction (+Z/-Z) and forward clearance (-X) offsets so
@@ -22,6 +23,8 @@ const WORLD_ARM_CLEARANCE_OFFSETS: Readonly<Record<string, Quaternion>> = {
   leftThumbMetacarpal: new Quaternion().setFromEuler(new Euler(-0.08, 0, 0.22, 'XYZ')),
   rightThumbMetacarpal: new Quaternion().setFromEuler(new Euler(-0.08, 0, -0.22, 'XYZ')),
 };
+
+const LEFT = new Vector3(1, 0, 0);
 
 export const BONE_MAP: Readonly<Record<string, string | null>> = {
   Hips: 'hips',
@@ -54,6 +57,8 @@ export const BONE_MAP: Readonly<Record<string, string | null>> = {
 };
 
 export interface BakedMotionClip {
+  /** Made for the loaded model: its bones are VRM humanoid names, its root positions are offsets of the hips from rest in metres, and its arms need no clearance added. */
+  readonly authored?: boolean;
   readonly bones: readonly string[];
   readonly frames: number;
   readonly fps: number;
@@ -85,6 +90,8 @@ export class VrmClipPlayer {
   loop = true;
   /** Per-model multiplier for WORLD_ARM_CLEARANCE_OFFSETS (0 = raw clip arms, 1 = default spread). */
   armClearance = 1;
+  /** How far the model tips its bones on top of a clip, by file name. */
+  bends: ReadonlyMap<string, BoneBends> = new Map();
 
   private _maps: BoneMapEntry[] = [];
   private _q = new Quaternion();
@@ -189,7 +196,7 @@ export class VrmClipPlayer {
     this._maps = [];
     const bones = clip.bones;
     for (let i = 0; i < bones.length; i++) {
-      const vrmName = BONE_MAP[bones[i]!];
+      const vrmName = clip.authored ? bones[i]! : BONE_MAP[bones[i]!];
       if (!vrmName) continue;
       const rest = this._rest.get(vrmName);
       if (!rest) continue;
@@ -203,7 +210,7 @@ export class VrmClipPlayer {
         restLocal: rest.local,
       });
     }
-    this._coreRoot0 = new Vector3().fromArray(this.clip.rootPos[0]!);
+    this._coreRoot0 = clip.authored ? new Vector3() : new Vector3().fromArray(clip.rootPos[0]!);
     this.t = 0;
     this.completedLoops = 0;
     return this;
@@ -254,6 +261,7 @@ export class VrmClipPlayer {
     if (fade) fade.elapsed += dt;
     const fadeWeight = fade ? MathUtils.smoothstep(fade.elapsed, 0, fade.duration) : 1;
 
+    const bends = this.bends.get(this.url?.split('/').pop() ?? '');
     for (const m of this._maps) {
       const q0 = this._q.fromArray(this.clip.globalQuat[f0]![m.coreIdx]!).normalize();
       const q1 = this._q2.fromArray(this.clip.globalQuat[f1]![m.coreIdx]!).normalize();
@@ -262,12 +270,14 @@ export class VrmClipPlayer {
         q0.slerp(q1.fromArray(this.clip.globalQuat[0]![m.coreIdx]!).normalize(), blend);
       }
       const targetGlobal = q0.clone().multiply(m.coreRestInv).multiply(m.vrmRestGlobal);
-      const clearance = WORLD_ARM_CLEARANCE_OFFSETS[m.vrmName];
+      const clearance = this.clip.authored ? undefined : WORLD_ARM_CLEARANCE_OFFSETS[m.vrmName];
       if (clearance && this.armClearance > 0) {
         targetGlobal.premultiply(
           this.armClearance === 1 ? clearance : this._q3.identity().slerp(clearance, this.armClearance),
         );
       }
+      const bend = bends?.get(m.vrmName);
+      if (bend) targetGlobal.multiply(this._q3.setFromAxisAngle(LEFT, MathUtils.degToRad(trackAt(bend, this.t))));
       const parentGlobal = m.node.parent
         ? m.node.parent.getWorldQuaternion(new Quaternion())
         : new Quaternion();

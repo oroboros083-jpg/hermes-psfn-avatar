@@ -31,6 +31,7 @@ import {
 } from './companion-player.ts';
 import { VRM_PRESET_FOR_BASE, type EmotionalBase } from './emotion-mapping.ts';
 import { createHoloAvatar, type HoloAvatarHandle } from './holo-avatar.ts';
+import { readModelMotions, type ModelMotions } from './model-motions.ts';
 import { disposeAvatarScenes, loadAvatarFromArrayBuffer, LocalAvatarError } from './load-avatar.ts';
 import { createSpeechCadence } from './speech-cadence.ts';
 import { VrmClipPlayer, type BakedMotionClip, type ClipFetcher } from './vrm-clip-player.ts';
@@ -247,6 +248,8 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
   let currentSceneRoots: Object3D[] = [];
   let gltfMixer: AnimationMixer | null = null;
   let companionMotion: CompanionMotionHandle | null = null;
+  /** Clips the loaded model brings with it. */
+  let motions: ModelMotions | null = null;
   let clipPlayer: VrmClipPlayer | null = null;
   let companionPlayer: CompanionPlayer | null = null;
   let clipLibrary: ClipManifestEntry[] = [];
@@ -517,6 +520,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     currentLabel = '';
     tuning = MODEL_TUNING_DEFAULT;
     companionMotion = null;
+    motions = null;
     if (gltfMixer) {
       gltfMixer.stopAllAction();
       gltfMixer = null;
@@ -550,13 +554,18 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
   async function wireClipRuntime(generation: number): Promise<void> {
     const hips = getBoneNode('hips');
     const hipsRest = hips ? hips.position.clone() : null;
-    const body = new VrmClipPlayer(getBoneNode, hipsRest, fetchClip);
+    const own = motions;
+    const body = new VrmClipPlayer(getBoneNode, hipsRest, async (url) => own?.clips.get(url.split('/').pop() ?? url) ?? fetchClip(url));
     body.armClearance = holoAvatar ? 1 : tuning.armSpread;
     const player = new CompanionPlayer(body, getExpressionAdapter(), audioClock, {
       onState: (st, detail) => {
         onStatus?.({ format: currentFormat, state: detail ? `${st} · ${detail}` : st });
       },
     });
+    if (own) {
+      player.clipFaces = own.faces;
+      body.bends = own.bends;
+    }
     clipPlayer = body;
     companionPlayer = player;
 
@@ -642,6 +651,7 @@ export function createStageRenderer(options: StageRendererOptions): StageRendere
     currentVrm = vrm;
     if (vrm) freeMouth(vrm);
     companionMotion = motion;
+    motions = vrm ? readModelMotions(gltf) : null;
     currentSceneRoots = [...gltf.scenes];
     currentFormat = vrm ? `VRM ${vrm.meta.metaVersion === '0' ? '0.x' : '1.0'} · ${label}` : `GLB · ${label}`;
     scene.add(gltf.scene);

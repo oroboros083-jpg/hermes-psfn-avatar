@@ -5,6 +5,7 @@
  * Ported from /home/vega/Projects/psfn/avatar-demo/companion-player.js.
  */
 
+import { trackAt, type FaceTracks } from './model-motions.ts';
 import type { VrmClipPlayer } from './vrm-clip-player.ts';
 
 export interface ExpressionAdapter {
@@ -94,6 +95,9 @@ export class CompanionPlayer {
   /** `left` never runs out while somebody speaks, so a mood lasts as long as the reply it belongs to. */
   activeMood: { name: string; from: number; elapsed: number; left: number } | null = null;
   private lastMood: string | null = null;
+  /** What the model does with its face during a clip, by file name. */
+  clipFaces: ReadonlyMap<string, FaceTracks> = new Map();
+  private shownFaces = new Map<string, number>();
 
   constructor(
     body: VrmClipPlayer,
@@ -131,6 +135,8 @@ export class CompanionPlayer {
     }
     this.moodOverlays.clear();
     this.activeMood = null;
+    for (const name of this.shownFaces.keys()) this.writeExpression(name, 0);
+    this.shownFaces.clear();
   }
 
   writeExpression(name: string, value: number): void {
@@ -147,6 +153,7 @@ export class CompanionPlayer {
   resetExpressions(): void {
     this.activeMood = null;
     this.moodOverlays.clear();
+    this.shownFaces.clear();
     this.expressions?.resetValues?.();
   }
 
@@ -211,6 +218,30 @@ export class CompanionPlayer {
       if (overlay.weight === 0 && this.activeMood?.name !== name) {
         this.moodOverlays.delete(name);
       }
+    }
+  }
+
+  /** Moves the face, and what follows it, along with a clip. A mood other than the clip's own takes its place. */
+  private updateClipFace(dt: number): void {
+    const file = this.body.url?.split('/').pop() ?? '';
+    const tracks = this.body.playing ? this.clipFaces.get(file) : undefined;
+    let worn = 0;
+    const own = this.moodOfClip(this.body.url);
+    for (const [name, overlay] of this.moodOverlays) if (name !== own) worn = Math.max(worn, overlay.weight);
+    for (const name of new Set([...(tracks?.keys() ?? []), ...this.shownFaces.keys()])) {
+      // The mood itself drives this expression now.
+      if (this.moodOverlays.has(name)) {
+        this.shownFaces.delete(name);
+        continue;
+      }
+      const track = tracks?.get(name);
+      const target = track ? trackAt(track, this.body.t) * (1 - worn) : 0;
+      const before = this.shownFaces.get(name) ?? 0;
+      // Eased, so that a change of clip in the middle of a track does not make the face jump.
+      const shown = before + (target - before) * (1 - Math.exp(-dt / 0.08));
+      if (target === 0 && shown < 0.001) this.shownFaces.delete(name);
+      else this.shownFaces.set(name, shown);
+      this.writeExpression(name, this.shownFaces.get(name) ?? 0);
     }
   }
 
@@ -345,6 +376,7 @@ export class CompanionPlayer {
     }
 
     this.updateMood(dt);
+    this.updateClipFace(dt);
 
     const target = speaking ? this.audio.speechLevel : 0;
     if (speaking || this.level > 0) {
